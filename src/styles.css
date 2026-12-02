@@ -100,6 +100,8 @@ body {
   display: flex;
   gap: 8px;
   pointer-events: auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 .chip {
@@ -586,7 +588,99 @@ input:focus-visible {
   }
 }
 
-#countryCard {
+#timeBar {
+  position: fixed;
+  top: 60px;
+  right: 16px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  z-index: 12;
+  animation: countrySlideIn .2s ease-out;
+}
+
+#timeBar[hidden] {
+  display: none !important;
+}
+
+.sim-date-wrap {
+  min-width: 130px;
+}
+
+.sim-date-text {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sim-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sim-btn {
+  width: 30px;
+  height: 30px;
+}
+
+.sim-btn-play {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+
+.sim-btn-play:hover {
+  filter: brightness(1.1);
+  color: var(--accent-ink);
+}
+
+.sim-btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.sim-today-btn {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+
+.sim-speeds {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, .35);
+  border: 1px solid var(--line);
+}
+
+.sim-speed-btn {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background .15s, color .15s;
+}
+
+.sim-speed-btn:hover {
+  color: var(--text);
+}
+
+.sim-speed-btn.active {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+#countryCard,
+#bodyCard {
   position: fixed;
   right: 16px;
   bottom: 16px;
@@ -596,7 +690,8 @@ input:focus-visible {
   animation: countrySlideIn .25s ease-out;
 }
 
-#countryCard[hidden] {
+#countryCard[hidden],
+#bodyCard[hidden] {
   display: none !important;
 }
 
@@ -631,6 +726,14 @@ input:focus-visible {
 .country-flag {
   font-size: 24px;
   line-height: 1;
+}
+
+.body-swatch {
+  display: inline-block;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.4);
 }
 
 .country-title-box {
@@ -733,7 +836,8 @@ input:focus-visible {
     animation-duration: 3s;
   }
 
-  #countryCard {
+  #countryCard,
+  #bodyCard {
     animation: none;
   }
 }
@@ -743,6 +847,15 @@ input:focus-visible {
     display: none;
   }
 
+  #timeBar {
+    top: 96px;
+    left: 12px;
+    right: 12px;
+    width: auto;
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+
   #panel {
     left: 12px;
     right: 12px;
@@ -750,7 +863,8 @@ input:focus-visible {
     width: auto;
   }
 
-  #countryCard {
+  #countryCard,
+  #bodyCard {
     top: 68px;
     left: 12px;
     right: 12px;

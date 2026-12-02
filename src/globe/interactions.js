@@ -6,6 +6,7 @@ import { getLang, t } from '../i18n/index.js';
 import { countryName } from '../i18n/names.js';
 import { toLatLon } from './createGlobe.js';
 import { drawCountryPath } from './mapTextures.js';
+import { BODY_BY_ID } from '../solar/bodies.js';
 
 const projectHighlight = (lon, lat) => [((lon + 180) / 360) * 2048, ((90 - lat) / 180) * 1024];
 
@@ -29,6 +30,8 @@ export function setupInteractions({
   getDraggableMarkers = () => [],
   onMarkerDrag,
   poleMarkers = [],
+  getBodyMeshes = () => [],
+  onBodyClick,
 }) {
   const { canvasEl, camera, earth, hlCtx, hlTex } = globe;
   const raycaster = new THREE.Raycaster();
@@ -63,10 +66,26 @@ export function setupInteractions({
       rawStopHit && rawStopHit.distance <= (earthHit ? earthHit.distance : Infinity)
         ? rawStopHit
         : null;
-    return { earthHit, markerHit, stopHit };
+
+    const bodyMeshes = getBodyMeshes();
+    const rawBodyHit = bodyMeshes.length ? raycaster.intersectObjects(bodyMeshes, false)[0] || null : null;
+    const bodyHit =
+      rawBodyHit && rawBodyHit.distance <= (earthHit ? earthHit.distance : Infinity)
+        ? rawBodyHit
+        : null;
+
+    return { earthHit, markerHit, stopHit, bodyHit };
   }
 
-  const markerPole = (markerHit) => (markerHit.point.y >= 0 ? 'north' : 'south');
+  const toEarthCoords = (worldPoint) => {
+    const local = globe.worldToEarthLocal ? globe.worldToEarthLocal(worldPoint) : worldPoint;
+    return toLatLon(local);
+  };
+
+  const markerPole = (markerHit) => {
+    const local = globe.worldToEarthLocal ? globe.worldToEarthLocal(markerHit.point) : markerHit.point;
+    return local.y >= 0 ? 'north' : 'south';
+  };
 
   function stopIdForHit(hit) {
     let object = hit?.object;
@@ -105,16 +124,23 @@ export function setupInteractions({
     moveRaf = requestAnimationFrame(() => {
       moveRaf = 0;
       const e = lastMove;
-      const { earthHit, markerHit, stopHit } = cast(e);
+      const { earthHit, markerHit, stopHit, bodyHit } = cast(e);
       canvasEl.classList.toggle('draggable', Boolean(stopHit));
-      const coords = earthHit ? toLatLon(earthHit.point) : null;
+      const coords = earthHit ? toEarthCoords(earthHit.point) : null;
       const poleId = markerHit
         ? markerPole(markerHit)
         : coords
           ? poleAt(coords.lat)
           : null;
 
-      if (poleId) {
+      if (bodyHit) {
+        setHighlight(null);
+        const bId = bodyHit.object.userData.bodyId || bodyHit.object.name;
+        const lang = getLang();
+        const def = BODY_BY_ID[bId];
+        const kindStr = def?.kind ? t(`solar.kind.${def.kind}`, {}, lang) : '';
+        tooltipEl.innerHTML = `<b>${t(`solar.${bId}`, {}, lang)}</b><span>${kindStr}</span>`;
+      } else if (poleId) {
         setHighlight(null);
         tooltipEl.innerHTML = `<b>${t(`pole.${poleId}.title`)}</b><span>${t(`pole.${poleId}.sub`)}</span>`;
       } else if (coords) {
@@ -162,7 +188,7 @@ export function setupInteractions({
     event.stopImmediatePropagation();
     const { earthHit } = cast(event);
     if (!earthHit) return;
-    dragState.coords = toLatLon(earthHit.point);
+    dragState.coords = toEarthCoords(earthHit.point);
     onMarkerDrag(dragState.stopId, dragState.coords, 'move');
   }, true);
 
@@ -173,7 +199,7 @@ export function setupInteractions({
     const drag = dragState;
     dragState = null;
     const { earthHit } = cast(event);
-    const coords = earthHit ? toLatLon(earthHit.point) : drag.coords;
+    const coords = earthHit ? toEarthCoords(earthHit.point) : drag.coords;
     onMarkerDrag(drag.stopId, coords, 'end');
     canvasEl.classList.remove('dragging-marker');
     if (canvasEl.hasPointerCapture(event.pointerId)) {
@@ -190,11 +216,16 @@ export function setupInteractions({
     const dt = performance.now() - downState.t;
     downState = null;
     if (moved < 6 && dt < 600) {
-      const { earthHit, markerHit } = cast(event);
+      const { earthHit, markerHit, bodyHit } = cast(event);
+      if (bodyHit && onBodyClick) {
+        const bId = bodyHit.object.userData.bodyId || bodyHit.object.name;
+        onBodyClick(bId);
+        return;
+      }
       const coords = markerHit
         ? { lat: markerPole(markerHit) === 'north' ? 90 : -90, lon: 0 }
         : earthHit
-          ? toLatLon(earthHit.point)
+          ? toEarthCoords(earthHit.point)
           : null;
       if (coords) onGlobeClick(coords);
     }

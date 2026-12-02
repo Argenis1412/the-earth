@@ -14,9 +14,14 @@ import {
   orbitPoints,
 } from './kepler.js';
 import { createPlanetMaterial, setPlanetTexture } from './planetMaterial.js';
-import { spinRate } from './rotation.js';
+import { greenwichMeanSiderealAngle, spinRate } from './rotation.js';
 import { MOON_VISUAL_ORBIT, compressVector } from './scale.js';
 import { paintBodyTexture, paintGlowTexture, paintRingTexture } from './textures.js';
+import {
+  SPEED_PRESET_BY_ID,
+  moonVisibilityFactor,
+  trailDurationMs,
+} from './simulation.js';
 
 /** Distance from the Earth (scene units) beyond which the camera frames the whole system. */
 export const OVERVIEW_DISTANCE = 700;
@@ -65,10 +70,7 @@ function drawLabel(canvas, text) {
 
 /**
  * Builds the Sun, the eight planets, Pluto and the Moon around the existing Earth.
- *
- * The Earth stays at the scene origin; everything else lives in a `system` group
- * offset by minus the Earth's heliocentric position, so the default view is
- * untouched and nothing needs large coordinates.
+ * Supports realistic orbital Keplerian movement, trails, and Earth sidereal rotation.
  *
  * @param {{
  *   globe: ReturnType<import('../globe/createGlobe.js').createGlobe>,
@@ -78,10 +80,30 @@ function drawLabel(canvas, text) {
  */
 export function createSolarSystem({ globe, date = new Date(), reduceMotion = false }) {
   const { scene, camera, renderer, addUpdater } = globe;
-  const T = centuriesSinceJ2000(date);
   const anisotropy = renderer.capabilities.getMaxAnisotropy();
 
+  // --- Simulation State ---------------------------------------------------
+  let simTime = date.getTime();
+  let playing = false;
+  let speedPresetId = 'day';
+  let direction = 1;
+  let trailsEnabled = true;
+  let cameraFocus = 'earth'; // 'earth' | 'sun'
+
+  const changeListeners = new Set();
+  const notifyChange = () => {
+    const curDate = new Date(simTime);
+    changeListeners.forEach((cb) => cb(curDate, playing, speedPresetId, direction));
+  };
+
+  // Align initial Earth rotation with Greenwich Mean Sidereal Time
+  if (globe.setEarthRotationAngle) {
+    globe.setEarthRotationAngle(greenwichMeanSiderealAngle(date));
+    globe.releaseEarthRotation();
+  }
+
   // --- Positions (scene frame, compressed) ---------------------------------
+  let T = centuriesSinceJ2000(new Date(simTime));
   const helio = {};
   for (const id of ORBITING_IDS) {
     helio[id] = toV3(compressVector(eclipticToScene(heliocentricPosition(id, T))));
@@ -96,6 +118,14 @@ export function createSolarSystem({ globe, date = new Date(), reduceMotion = fal
   /** Unit vector from the Earth towards the Sun. */
   const sunDirection = system.position.clone().normalize();
 
+  // Register dynamic target tracker with globe OrbitControls
+  globe.setTargetTracker?.(() => {
+    if (cameraFocus === 'sun') {
+      return system.position;
+    }
+    return null;
+  });
+
   // --- Helpers ------------------------------------------------------------
   const disposables = [];
   const lineMaterials = [];
@@ -108,7 +138,6 @@ export function createSolarSystem({ globe, date = new Date(), reduceMotion = fal
     for (const p of points) flat.push(p.x, p.y, p.z);
     const geometry = new LineGeometry();
     geometry.setPositions(flat);
-    // Opaque and pre-dimmed: translucent fat lines add up at every joint and look beaded.
     const base = new THREE.Color(color).multiplyScalar(opacity);
     const material = new LineMaterial({ color: base.clone(), linewidth: width });
     material.resolution.set(innerWidth, innerHeight);
@@ -118,7 +147,7 @@ export function createSolarSystem({ globe, date = new Date(), reduceMotion = fal
     lineMaterials.push(material);
     lines.push({ line, material, base });
     disposables.push(geometry, material);
-    return line;
+    return { line, geometry, material };
   }
 
   function addLabel(id, parent, radius, position, farLimit = Infinity) {
@@ -165,6 +194,7 @@ export function createSolarSystem({ globe, date = new Date(), reduceMotion = fal
     const geometry = new THREE.SphereGeometry(radius, 64, 48);
     const mesh = new THREE.Mesh(geometry, material);
     mesh.name = id;
+    mesh.userData.bodyId = id;
     tilt.add(mesh);
     disposables.push(geometry, material);
 
@@ -232,22 +262,30 @@ export function createSolarSystem({ globe, date = new Date(), reduceMotion = fal
   }
 
   // --- Orbit lines --------------------------------------------------------
+  let earthOrbitLineObj = null;
+  function computeEarthOrbitPoints(currentEarthPos, currentT) {
+    let points = orbitPoints('earth', currentT, 256).map((p) => toV3(compressVector(eclipticToScene(p))));
+    points = points.slice(0, -1);
+    let nearest = 0;
+    points.forEach((p, i) => {
+      if (p.distanceTo(currentEarthPos) < points[nearest].distanceTo(currentEarthPos)) nearest = i;
+    });
+    points = points.slice(nearest).concat(points.slice(0, nearest));
+    let start = 0;
+    while (start < points.length && points[start].distanceTo(currentEarthPos) < EARTH_ORBIT_GAP) start++;
+    let end = points.length - 1;
+    while (end > start && points[end].distanceTo(currentEarthPos) < EARTH_ORBIT_GAP) end--;
+    return points.slice(start, end + 1);
+  }
+
   for (const id of ORBITING_IDS) {
-    let points = orbitPoints(id, T, 256).map((p) => toV3(compressVector(eclipticToScene(p))));
     if (id === 'earth') {
-      points = points.slice(0, -1);
-      let nearest = 0;
-      points.forEach((p, i) => {
-        if (p.distanceTo(earthPos) < points[nearest].distanceTo(earthPos)) nearest = i;
-      });
-      points = points.slice(nearest).concat(points.slice(0, nearest));
-      let start = 0;
-      while (start < points.length && points[start].distanceTo(earthPos) < EARTH_ORBIT_GAP) start++;
-      let end = points.length - 1;
-      while (end > start && points[end].distanceTo(earthPos) < EARTH_ORBIT_GAP) end--;
-      points = points.slice(start, end + 1);
+      const pts = computeEarthOrbitPoints(earthPos, T);
+      earthOrbitLineObj = addLine(pts, ORBIT_COLOR.earth, 0.6, system);
+    } else {
+      const points = orbitPoints(id, T, 256).map((p) => toV3(compressVector(eclipticToScene(p))));
+      addLine(points, ORBIT_COLOR[id], 0.5, system);
     }
-    addLine(points, ORBIT_COLOR[id], id === 'earth' ? 0.6 : 0.5, system);
   }
 
   // --- Earth label (the globe itself is not ours to modify) ----------------
@@ -261,13 +299,14 @@ export function createSolarSystem({ globe, date = new Date(), reduceMotion = fal
   const moonGeometry = new THREE.SphereGeometry(moonRadius, 48, 32);
   const moonMesh = new THREE.Mesh(moonGeometry, moonMaterial);
   moonMesh.name = 'moon';
+  moonMesh.userData.bodyId = 'moon';
   moonGroup.add(moonMesh);
   disposables.push(moonGeometry, moonMaterial);
   addLabel('moon', moonGroup, moonRadius, undefined, 150);
 
   const km2scene = MOON_VISUAL_ORBIT / MOON_MEAN_DISTANCE_KM;
   moonGroup.position.copy(toV3(eclipticToScene(moonGeocentricPosition(T)))).multiplyScalar(km2scene);
-  addLine(
+  const moonOrbitLine = addLine(
     moonOrbitPoints(T, 128).map((p) => toV3(eclipticToScene(p)).multiplyScalar(km2scene)),
     '#9aa3b5',
     0.35,
@@ -290,6 +329,92 @@ export function createSolarSystem({ globe, date = new Date(), reduceMotion = fal
   }
   orientMoon();
 
+  // --- Trails (Line2 with fading vertex colors) ----------------------------
+  const trails = new Map();
+  function createTrail(id, parent, baseHex) {
+    const maxPoints = 80;
+    const geometry = new LineGeometry();
+    const material = new LineMaterial({
+      linewidth: 2.2,
+      vertexColors: true,
+      transparent: false,
+    });
+    material.resolution.set(innerWidth, innerHeight);
+    const line = new Line2(geometry, material);
+    line.visible = false;
+    parent.add(line);
+    lineMaterials.push(material);
+    disposables.push(geometry, material);
+
+    const baseColor = new THREE.Color(baseHex);
+    return {
+      id,
+      line,
+      geometry,
+      material,
+      baseColor,
+      points: [], // { pos: THREE.Vector3, t: number }
+      maxPoints,
+    };
+  }
+
+  for (const id of ORBITING_IDS) {
+    trails.set(id, createTrail(id, system, ORBIT_COLOR[id]));
+  }
+  trails.set('moon', createTrail('moon', scene, '#b9b9bd'));
+
+  function clearAllTrails() {
+    for (const trail of trails.values()) {
+      trail.points.length = 0;
+      trail.line.visible = false;
+    }
+  }
+
+  function updateTrail(trail, currentPos, curSimTime, durationMs) {
+    if (!trailsEnabled) {
+      trail.line.visible = false;
+      return;
+    }
+
+    // Add current point
+    const pts = trail.points;
+    const last = pts[pts.length - 1];
+    if (!last || last.pos.distanceTo(currentPos) > 0.08 || Math.abs(curSimTime - last.t) > durationMs * 0.05) {
+      pts.push({ pos: currentPos.clone(), t: curSimTime });
+    }
+
+    // Prune expired points
+    while (pts.length > 2 && Math.abs(curSimTime - pts[0].t) > durationMs) {
+      pts.shift();
+    }
+    if (pts.length > trail.maxPoints) {
+      pts.splice(0, pts.length - trail.maxPoints);
+    }
+
+    if (pts.length < 3) {
+      trail.line.visible = false;
+      return;
+    }
+
+    const flatPos = [];
+    const flatColors = [];
+    const count = pts.length;
+    const tmpColor = new THREE.Color();
+
+    for (let i = 0; i < count; i++) {
+      const p = pts[i].pos;
+      flatPos.push(p.x, p.y, p.z);
+      const alpha = (i + 1) / count;
+      const eased = Math.pow(alpha, 1.8);
+      tmpColor.copy(trail.baseColor).multiplyScalar(0.08 + 0.92 * eased);
+      flatColors.push(tmpColor.r, tmpColor.g, tmpColor.b);
+    }
+
+    trail.geometry.setPositions(flatPos);
+    trail.geometry.setColors(flatColors);
+    trail.line.visible = true;
+  }
+
   // --- Lighting direction per body ----------------------------------------
   function updateSunDirections() {
     for (const body of bodies.values()) {
@@ -302,18 +427,225 @@ export function createSolarSystem({ globe, date = new Date(), reduceMotion = fal
   }
   updateSunDirections();
 
+  // --- Update all orbital positions for a specific date -------------------
+  let lastMoonOrbitT = T;
+  function updatePositionsAt(currentDate) {
+    T = centuriesSinceJ2000(currentDate);
+
+    // Compute heliocentric positions
+    for (const id of ORBITING_IDS) {
+      helio[id] = toV3(compressVector(eclipticToScene(heliocentricPosition(id, T))));
+    }
+    earthPos.copy(helio.earth);
+
+    // Move system so Earth is at origin (0,0,0)
+    system.position.copy(earthPos).negate();
+    sunDirection.copy(system.position).normalize();
+    globe.setSunWorldDirection(sunDirection);
+
+    // Update planetary bodies
+    for (const id of ORBITING_IDS) {
+      if (id === 'earth') continue;
+      const body = bodies.get(id);
+      if (body) body.group.position.copy(helio[id]);
+    }
+
+    // Refresh cut in Earth orbit line so it stays synchronized
+    if (earthOrbitLineObj) {
+      const pts = computeEarthOrbitPoints(earthPos, T);
+      const flat = [];
+      for (const p of pts) flat.push(p.x, p.y, p.z);
+      earthOrbitLineObj.geometry.setPositions(flat);
+    }
+
+    // Update Moon position and orientation
+    moonGroup.position.copy(toV3(eclipticToScene(moonGeocentricPosition(T)))).multiplyScalar(km2scene);
+    orientMoon();
+
+    // Periodically update Moon orbit line geometry (nodal precession)
+    if (Math.abs(T - lastMoonOrbitT) > 0.0005) {
+      lastMoonOrbitT = T;
+      const moonPts = moonOrbitPoints(T, 128).map((p) => toV3(eclipticToScene(p)).multiplyScalar(km2scene));
+      const flat = [];
+      for (const p of moonPts) flat.push(p.x, p.y, p.z);
+      moonOrbitLine.geometry.setPositions(flat);
+    }
+
+    // Update lighting direction
+    updateSunDirections();
+
+    // Update trails
+    const curMs = currentDate.getTime();
+    for (const id of ORBITING_IDS) {
+      const pos = helio[id];
+      const trail = trails.get(id);
+      if (trail) {
+        updateTrail(trail, pos, curMs, trailDurationMs(id));
+      }
+    }
+    const moonTrail = trails.get('moon');
+    if (moonTrail) {
+      updateTrail(moonTrail, moonGroup.position, curMs, trailDurationMs('moon'));
+    }
+  }
+
+  // --- Interplanetary Route & Markers -------------------------------------
+  let activeRoute = null; // { idA: string, idB: string }
+  const routeGeom = new LineGeometry();
+  const routeMat = new LineMaterial({
+    linewidth: 2.8,
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.88,
+  });
+  routeMat.resolution.set(innerWidth, innerHeight);
+  lineMaterials.push(routeMat);
+  const routeLine = new Line2(routeGeom, routeMat);
+  routeLine.visible = false;
+  routeLine.renderOrder = 20;
+  scene.add(routeLine);
+  disposables.push(routeGeom, routeMat);
+
+  function createMarkerSprite(letter, colorHex) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 128;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+    ctx.beginPath();
+    ctx.arc(64, 64, 46, 0, Math.PI * 2);
+    ctx.fillStyle = colorHex;
+    ctx.fill();
+    ctx.lineWidth = 8;
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+
+    ctx.font = 'bold 56px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(letter, 64, 67);
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    const material = new THREE.SpriteMaterial({
+      map: texture,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const sprite = new THREE.Sprite(material);
+    sprite.scale.set(5, 5, 1);
+    sprite.visible = false;
+    sprite.renderOrder = 25;
+    scene.add(sprite);
+    disposables.push(texture, material);
+    return sprite;
+  }
+
+  const markerA = createMarkerSprite('A', '#ff7a59');
+  const markerB = createMarkerSprite('B', '#4cc9f0');
+
+  function getBodyWorldPosition(id, out = new THREE.Vector3()) {
+    if (id === 'earth') {
+      return out.set(0, 0, 0);
+    }
+    if (id === 'sun') {
+      return sun.group.getWorldPosition(out);
+    }
+    if (id === 'moon') {
+      return moonGroup.getWorldPosition(out);
+    }
+    const b = bodies.get(id);
+    if (b) {
+      return b.group.getWorldPosition(out);
+    }
+    return out.set(0, 0, 0);
+  }
+
+  const posA = new THREE.Vector3();
+  const posB = new THREE.Vector3();
+  function updateInterplanetaryRoute() {
+    if (!activeRoute) {
+      routeLine.visible = false;
+      markerA.visible = false;
+      markerB.visible = false;
+      return;
+    }
+    getBodyWorldPosition(activeRoute.idA, posA);
+    getBodyWorldPosition(activeRoute.idB, posB);
+
+    routeGeom.setPositions([posA.x, posA.y, posA.z, posB.x, posB.y, posB.z]);
+    // Coral (#ff7a59) -> RGB(1.0, 0.478, 0.349), Cyan (#4cc9f0) -> RGB(0.298, 0.788, 0.941)
+    routeGeom.setColors([1.0, 0.478, 0.349, 0.298, 0.788, 0.941]);
+    routeLine.computeLineDistances();
+    routeLine.visible = true;
+
+    const radA = activeRoute.idA === 'earth' ? 1.0 : (bodies.get(activeRoute.idA)?.radius || 1.0);
+    const radB = activeRoute.idB === 'earth' ? 1.0 : (bodies.get(activeRoute.idB)?.radius || 1.0);
+    markerA.position.copy(posA).addScaledVector(UP, radA * 1.5 + 1.2);
+    markerB.position.copy(posB).addScaledVector(UP, radB * 1.5 + 1.2);
+
+    const distCamA = camera.position.distanceTo(posA);
+    const distCamB = camera.position.distanceTo(posB);
+    markerA.scale.setScalar(Math.max(2.5, Math.min(20, distCamA * 0.035)));
+    markerB.scale.setScalar(Math.max(2.5, Math.min(20, distCamB * 0.035)));
+    markerA.visible = true;
+    markerB.visible = true;
+  }
+
   // --- Per-frame update ---------------------------------------------------
   const worldPos = new THREE.Vector3();
   addUpdater((dt) => {
+    // 1. Advance simulation clock if playing
+    if (playing) {
+      const preset = SPEED_PRESET_BY_ID[speedPresetId] || SPEED_PRESET_BY_ID.day;
+      const deltaSimSeconds = dt * preset.secondsPerSec * direction;
+      simTime += deltaSimSeconds * 1000;
+      const simDate = new Date(simTime);
+
+      updatePositionsAt(simDate);
+
+      // Earth sidereal rotation synchronization
+      const absSpeed = preset.secondsPerSec;
+      if (absSpeed <= 86400) {
+        // Precise Greenwich Mean Sidereal Time alignment
+        globe.setEarthRotationAngle(greenwichMeanSiderealAngle(simDate));
+      } else {
+        // High simulation speed: release to smooth real-time spin
+        globe.releaseEarthRotation();
+      }
+
+      notifyChange();
+    }
+
+    // 2. Body axial rotation (planets)
     for (const body of bodies.values()) {
       if (body.spin) body.mesh.rotation.y += body.spin * dt;
     }
-    const fade = smoothstep(LINES_FADE_FROM, LINES_FADE_TO, camera.position.length());
+
+    // 3. Moon visibility factor at high speeds (fade out to avoid strobe aliasing)
+    const preset = SPEED_PRESET_BY_ID[speedPresetId] || SPEED_PRESET_BY_ID.day;
+    const moonVis = playing ? moonVisibilityFactor(preset.secondsPerSec) : 1.0;
+    bodies.get('moon').mesh.visible = moonVis > 0.02;
+    moonOrbitLine.line.visible = moonVis > 0.02 && camera.position.length() >= LINES_FADE_FROM;
+
+    // 4. Orbit lines fade with distance
+    const distToCenter = cameraFocus === 'sun'
+      ? camera.position.distanceTo(system.position)
+      : camera.position.length();
+    const fade = smoothstep(LINES_FADE_FROM, LINES_FADE_TO, distToCenter);
     for (const { line, material, base } of lines) {
+      if (line === moonOrbitLine.line && moonVis <= 0.02) continue;
       line.visible = fade > 0.01;
       if (line.visible) material.color.copy(base).multiplyScalar(fade);
     }
+
+    // 5. Labels visibility
     for (const label of labels) {
+      if (label.id === 'moon' && moonVis <= 0.02) {
+        label.sprite.visible = false;
+        continue;
+      }
       label.sprite.getWorldPosition(worldPos);
       const dist = camera.position.distanceTo(worldPos);
       const near = clamp01((dist - 8 * label.radius) / (4 * label.radius));
@@ -323,6 +655,11 @@ export function createSolarSystem({ globe, date = new Date(), reduceMotion = fal
       const opacity = near * far;
       label.sprite.material.opacity = opacity;
       label.sprite.visible = opacity > 0.01;
+    }
+
+    // 6. Interplanetary route line & markers
+    if (activeRoute) {
+      updateInterplanetaryRoute();
     }
   });
 
@@ -375,10 +712,46 @@ export function createSolarSystem({ globe, date = new Date(), reduceMotion = fal
     .addScaledVector(side, Math.cos(elevation))
     .normalize();
 
+  function focusSun() {
+    cameraFocus = 'sun';
+    globe.flyTo(overviewDirection, OVERVIEW_DISTANCE, 2.4, system.position);
+  }
+
+  function focusEarth() {
+    cameraFocus = 'earth';
+    globe.resetView?.();
+  }
+
+  function focusBody(bodyId) {
+    if (bodyId === 'earth') {
+      focusEarth();
+      return;
+    }
+    if (bodyId === 'sun') {
+      focusSun();
+      return;
+    }
+    cameraFocus = 'body';
+    const targetPos = new THREE.Vector3();
+    getBodyWorldPosition(bodyId, targetPos);
+    const body = bodies.get(bodyId);
+    const radius = body?.radius || 2;
+    const viewDist = Math.max(radius * 10, 16);
+    globe.flyTo(overviewDirection, viewDist, 1.8, targetPos);
+  }
+
+  function getBodyMeshList() {
+    const list = [];
+    for (const b of bodies.values()) {
+      if (b.mesh) list.push(b.mesh);
+    }
+    return list;
+  }
+
   function dispose() {
     disposed = true;
     removeEventListener('resize', onResize);
-    scene.remove(system, moonGroup);
+    scene.remove(system, moonGroup, routeLine, markerA, markerB);
     for (const label of labels) label.sprite.parent?.remove(label.sprite);
     for (const item of disposables) item.dispose?.();
     bodies.forEach((b) => b.material.uniforms?.uMap.value.dispose?.());
@@ -387,11 +760,71 @@ export function createSolarSystem({ globe, date = new Date(), reduceMotion = fal
   return {
     system,
     bodies,
-    date,
+    get date() {
+      return new Date(simTime);
+    },
     sunDirection,
     overviewDirection,
     overviewDistance: OVERVIEW_DISTANCE,
+    focusSun,
+    focusEarth,
+    focusBody,
+    getBodyMeshList,
+    getBodyWorldPosition,
+    setInterplanetaryRoute: (idA, idB) => {
+      activeRoute = { idA, idB };
+      updateInterplanetaryRoute();
+    },
+    clearInterplanetaryRoute: () => {
+      activeRoute = null;
+      updateInterplanetaryRoute();
+    },
+    hasInterplanetaryRoute: () => Boolean(activeRoute),
     setLanguage,
+    // Simulation API
+    getSimTime: () => new Date(simTime),
+    setSimTime: (newDate) => {
+      simTime = newDate.getTime();
+      clearAllTrails();
+      updatePositionsAt(newDate);
+      notifyChange();
+    },
+    isPlaying: () => playing,
+    setPlaying: (play) => {
+      playing = play;
+      if (!playing) globe.releaseEarthRotation();
+      notifyChange();
+    },
+    getSpeedPresetId: () => speedPresetId,
+    setSpeedPresetId: (id) => {
+      if (SPEED_PRESET_BY_ID[id]) {
+        speedPresetId = id;
+        clearAllTrails();
+        notifyChange();
+      }
+    },
+    getDirection: () => direction,
+    setDirection: (dir) => {
+      if (dir === 1 || dir === -1) {
+        direction = dir;
+        clearAllTrails();
+        notifyChange();
+      }
+    },
+    resetToToday: () => {
+      simTime = Date.now();
+      clearAllTrails();
+      updatePositionsAt(new Date(simTime));
+      notifyChange();
+    },
+    setTrailsEnabled: (enabled) => {
+      trailsEnabled = enabled;
+      if (!enabled) clearAllTrails();
+    },
+    onSimulationChange: (cb) => {
+      changeListeners.add(cb);
+      return () => changeListeners.delete(cb);
+    },
     dispose,
   };
 }

@@ -86,5 +86,9 @@ export function labelFromRef(ref, lang = DEFAULT_LANG) {
     return ref.iso2 ? countryName(ref.iso2, lang) : t('place.ocean', {}, lang);
   }
 
+  if (ref.kind === 'body') {
+    return t(`solar.${ref.id}`, {}, lang);
+  }
+
   return '';
 }

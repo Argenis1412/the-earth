@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { DEG_TO_RAD, cartesianToLatLon, latLonToCartesian } from '../geography/coordinates.js';
 import { DEFAULT_LANG } from '../i18n/index.js';
 import { drawBaseMap, drawCountryLabels, drawSpecMap } from './mapTextures.js';
+import { spinRate } from '../solar/rotation.js';
 
 const HOME = { lat: 12, lon: -48 };
 const SUN_VIEW = new THREE.Vector3(-0.62, 0.5, 0.78).normalize();
@@ -126,6 +127,11 @@ export function createGlobe({ container, world, colors, reduceMotion, spinBtn, r
   const hlCtx = hlCv.getContext('2d');
   const hlTex = makeTexture(hlCv);
 
+  // Group that rotates the Earth around its north pole (+Y)
+  const earthRoot = new THREE.Group();
+  earthRoot.name = 'earth-root';
+  scene.add(earthRoot);
+
   // Earth sphere
   const earth = new THREE.Mesh(
     new THREE.SphereGeometry(1, 128, 96),
@@ -136,7 +142,7 @@ export function createGlobe({ container, world, colors, reduceMotion, spinBtn, r
       shininess: 90,
     }),
   );
-  scene.add(earth);
+  earthRoot.add(earth);
 
   function createPoleMarker(label, lat) {
     const group = new THREE.Group();
@@ -195,21 +201,21 @@ export function createGlobe({ container, world, colors, reduceMotion, spinBtn, r
 
   const northPoleMarker = createPoleMarker('N', 90);
   const southPoleMarker = createPoleMarker('S', -90);
-  scene.add(northPoleMarker, southPoleMarker);
+  earthRoot.add(northPoleMarker, southPoleMarker);
 
   const addOverlay = (tex, radius, MaterialClass, extra) => {
     const mesh = new THREE.Mesh(
       new THREE.SphereGeometry(radius, 96, 64),
       new MaterialClass({ map: tex, transparent: true, depthWrite: false, ...extra }),
     );
-    scene.add(mesh);
+    earthRoot.add(mesh);
     return mesh;
   };
 
   const labels = addOverlay(labelTex, 1.0012, THREE.MeshLambertMaterial, { opacity: 0 });
   addOverlay(hlTex, 1.0006, THREE.MeshBasicMaterial, {});
 
-  // Atmosphere: translucent shell + Fresnel rim shader
+  // Atmosphere: translucent shell + Fresnel rim shader (stays in scene, orientation independent)
   scene.add(
     new THREE.Mesh(
       new THREE.SphereGeometry(1.02, 96, 64),
@@ -283,17 +289,17 @@ export function createGlobe({ container, world, colors, reduceMotion, spinBtn, r
     minDistance: 1.3,
     maxDistance: MAX_DISTANCE,
     zoomSpeed: 0.8,
-    autoRotateSpeed: 0.45,
+    autoRotate: false,
   });
 
   let spinWanted = !reduceMotion;
   let routeActive = false;
-  let idleTimer = 0;
   let flight = null;
+  const earthSpinSpeed = reduceMotion ? 0 : spinRate(23.9345);
+  let customEarthRotation = false;
 
   function setSpin(on) {
     spinWanted = on;
-    controls.autoRotate = on;
     spinBtn.setAttribute('aria-pressed', String(on));
   }
 
@@ -301,10 +307,22 @@ export function createGlobe({ container, world, colors, reduceMotion, spinBtn, r
     routeActive = active;
   }
 
-  function flyTo(direction, distance, duration = 1.5) {
+  /**
+   * Flies camera to a given direction and distance, optionally transitioning target.
+   * @param {THREE.Vector3} direction
+   * @param {number} distance
+   * @param {number} [duration=1.5]
+   * @param {THREE.Vector3} [newTarget] Target to fly to (defaults to current controls.target)
+   */
+  function flyTo(direction, distance, duration = 1.5, newTarget = null) {
+    const curTarget = controls.target.clone();
+    const endTarget = newTarget ? newTarget.clone() : curTarget;
+    const relCurrent = camera.position.clone().sub(curTarget);
     flight = {
-      d0: camera.position.clone().normalize(),
-      r0: camera.position.length(),
+      t0: curTarget,
+      t1: endTarget,
+      d0: relCurrent.clone().normalize(),
+      r0: relCurrent.length(),
       d1: direction.clone().normalize(),
       r1: distance,
       t: 0,
@@ -312,45 +330,77 @@ export function createGlobe({ container, world, colors, reduceMotion, spinBtn, r
     };
   }
 
+  function earthLocalToWorld(vec) {
+    return vec.clone().applyEuler(earthRoot.rotation);
+  }
+
+  function worldToEarthLocal(vec) {
+    const invEuler = new THREE.Euler(-earthRoot.rotation.x, -earthRoot.rotation.y, -earthRoot.rotation.z, 'YXZ');
+    return vec.clone().applyEuler(invEuler);
+  }
+
+  function resetView() {
+    const homeVec = earthLocalToWorld(toVec(HOME.lat, HOME.lon, 1));
+    flyTo(homeVec, defaultDist(), 1.5, new THREE.Vector3(0, 0, 0));
+  }
+
   setSpin(spinWanted);
   spinBtn.addEventListener('click', () => setSpin(!spinWanted));
-  resetBtn.addEventListener('click', () => flyTo(toVec(HOME.lat, HOME.lon), defaultDist()));
+  resetBtn.addEventListener('click', resetView);
 
   controls.addEventListener('start', () => {
     flight = null;
-    controls.autoRotate = false;
-    clearTimeout(idleTimer);
     canvasEl.classList.add('grabbing');
     onControlsStart?.();
   });
 
   controls.addEventListener('end', () => {
     canvasEl.classList.remove('grabbing');
-    clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => {
-      if (spinWanted && !routeActive) controls.autoRotate = true;
-    }, 2500);
   });
+
+  // Target tracking callback for heliocentric overview
+  let targetTracker = null;
+  function setTargetTracker(fn) {
+    targetTracker = fn;
+  }
 
   // Animation loop
   const updaters = [];
   const addUpdater = (fn) => updaters.push(fn);
 
   addUpdater((dt) => {
-    if (!flight) return;
-    flight.t += dt;
-    const k = clamp01(flight.t / flight.dur);
-    const eased = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
-    const q = new THREE.Quaternion().setFromUnitVectors(flight.d0, flight.d1);
-    const qi = new THREE.Quaternion().slerp(q, eased);
-    camera.position.copy(
-      flight.d0
-        .clone()
-        .applyQuaternion(qi)
-        .multiplyScalar(flight.r0 + (flight.r1 - flight.r0) * eased),
-    );
-    camera.lookAt(0, 0, 0);
-    if (k >= 1) flight = null;
+    // Earth rotation (Phase 2): rotate earthRoot instead of auto-rotating the camera
+    if (!customEarthRotation && spinWanted && !routeActive) {
+      earthRoot.rotation.y += earthSpinSpeed * dt;
+    }
+
+    if (flight) {
+      flight.t += dt;
+      const k = clamp01(flight.t / flight.dur);
+      const eased = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+      const q = new THREE.Quaternion().setFromUnitVectors(flight.d0, flight.d1);
+      const qi = new THREE.Quaternion().slerp(q, eased);
+      const curTarget = flight.t0.clone().lerp(flight.t1, eased);
+      controls.target.copy(curTarget);
+      camera.position.copy(
+        curTarget.clone().add(
+          flight.d0
+            .clone()
+            .applyQuaternion(qi)
+            .multiplyScalar(flight.r0 + (flight.r1 - flight.r0) * eased),
+        ),
+      );
+      if (k >= 1) flight = null;
+    } else if (targetTracker) {
+      // Dynamic target tracking (e.g. keeping Sun at center during solar-system overview)
+      const prevTarget = controls.target.clone();
+      const nextTarget = targetTracker();
+      if (nextTarget) {
+        const delta = nextTarget.clone().sub(prevTarget);
+        controls.target.copy(nextTarget);
+        camera.position.add(delta);
+      }
+    }
   });
 
   let trueSunDir = null;
@@ -372,14 +422,15 @@ export function createGlobe({ container, world, colors, reduceMotion, spinBtn, r
     const elapsed = clock.elapsedTime;
     updaters.forEach((fn) => fn(dt, elapsed));
 
-    const dist = camera.position.length();
+    const dist = camera.position.distanceTo(controls.target);
     controls.rotateSpeed = 0.25 + 0.75 * clamp01((dist - 1.3) / 2);
-    const labelOpacity = clamp01((2.75 - dist) / 0.75);
+    const earthDist = camera.position.length();
+    const labelOpacity = clamp01((2.75 - earthDist) / 0.75);
     labels.material.opacity = labelOpacity;
     labels.visible = labelOpacity > 0.01;
 
     // Light: camera-fixed headlight up close, real Sun direction when zoomed far out.
-    const blend = trueSunDir ? smoothstep(LIGHT_BLEND_FROM, LIGHT_BLEND_TO, dist) : 0;
+    const blend = trueSunDir ? smoothstep(LIGHT_BLEND_FROM, LIGHT_BLEND_TO, earthDist) : 0;
     lightDir.copy(SUN_VIEW).applyQuaternion(camera.quaternion);
     if (blend > 0) lightDir.lerp(trueSunDir, blend).normalize();
     sun.position.copy(lightDir).multiplyScalar(10);
@@ -411,7 +462,6 @@ export function createGlobe({ container, world, colors, reduceMotion, spinBtn, r
 
   function dispose() {
     renderer.setAnimationLoop(null);
-    clearTimeout(idleTimer);
     clearTimeout(langTimer);
     removeEventListener('resize', resize);
 
@@ -443,6 +493,7 @@ export function createGlobe({ container, world, colors, reduceMotion, spinBtn, r
   return {
     THREE,
     scene,
+    earthRoot,
     camera,
     controls,
     renderer,
@@ -453,9 +504,22 @@ export function createGlobe({ container, world, colors, reduceMotion, spinBtn, r
     setSpin,
     setRouteActive,
     flyTo,
+    resetView,
     addUpdater,
     setSunWorldDirection,
+    setTargetTracker,
     setLanguage,
+    earthLocalToWorld,
+    worldToEarthLocal,
+    setEarthRotationAngle: (rad) => {
+      customEarthRotation = true;
+      earthRoot.rotation.y = rad;
+    },
+    releaseEarthRotation: () => {
+      customEarthRotation = false;
+    },
+    getEarthRotationAngle: () => earthRoot.rotation.y,
+    getSpinWanted: () => spinWanted,
     dispose,
     northPoleMarker,
     southPoleMarker,

@@ -13,12 +13,26 @@ import { toVec } from '../globe/createGlobe.js';
 import { getLang, onLangChange, t } from '../i18n/index.js';
 import { labelFromRef } from '../i18n/names.js';
 import { getCountryDetails } from '../data/countryDetails.js';
+import { BODY_BY_ID, searchCelestialBodies } from '../solar/bodies.js';
+import { AU_KM } from '../solar/kepler.js';
+import {
+  bodyDistance,
+  formatAu,
+  formatLightTime,
+  travelTimeComparisons,
+} from '../solar/lightTravel.js';
 import { createAutocomplete } from './autocomplete.js';
 
-const formatNumber = (value) =>
-  new Intl.NumberFormat(getLang() === 'es' ? 'es-ES' : 'en-US', {
-    maximumFractionDigits: value < 100 ? 1 : 0,
+const formatNumber = (value, unit = 'km') => {
+  const maxFrac = unit === 'AU'
+    ? (value < 0.05 ? 4 : value < 10 ? 3 : 2)
+    : (value < 100 ? 1 : 0);
+  return new Intl.NumberFormat(getLang() === 'es' ? 'es-ES' : 'en-US', {
+    maximumFractionDigits: maxFrac,
   }).format(value);
+};
+
+const convertUnit = (km, unit) => (unit === 'AU' ? km / AU_KM : convertDistance(km, unit));
 
 /**
  * Controls the distance calculator panel, using a `stops[]` collection model
@@ -29,18 +43,24 @@ const formatNumber = (value) =>
  *   cityIndex: Array<object>,
  *   globe: ReturnType<import('../globe/createGlobe.js').createGlobe>,
  *   routeRenderer: ReturnType<import('../globe/routeRenderer.js').createRouteRenderer>,
+ *   solar?: ReturnType<import('../solar/createSolarSystem.js').createSolarSystem>,
  *   reduceMotion: boolean,
  * }} deps
  */
-export function createDistancePanel({ world, cities, cityIndex, globe, routeRenderer, reduceMotion }) {
+export function createDistancePanel({ world, cities, cityIndex, globe, routeRenderer, solar, reduceMotion }) {
   const $ = (selector) => document.querySelector(selector);
 
   const panelEl = $('#panel');
   const resultEl = $('#result');
   const kmValEl = $('#kmVal');
   const unitLabelEl = $('#unitLabel');
+  const statBearingTitleEl = $('#statBearingTitle');
   const bearingValEl = $('#bearingVal');
+  const bearingSubEl = $('#bearingSub');
+  const statFlightTitleEl = $('#statFlightTitle');
   const flightTimeValEl = $('#flightTimeVal');
+  const flightSpeedSubEl = $('#flightSpeedSub');
+  const resultNoteEl = $('#resultNote');
   const routeEl = $('#route');
   const btnShareRoute = $('#btnShareRoute');
   const shareToast = $('#shareToast');
@@ -108,17 +128,17 @@ export function createDistancePanel({ world, cities, cityIndex, globe, routeRend
   }
 
   function setUnit(unit, animate = true) {
-    if (!['km', 'mi', 'NM'].includes(unit)) return;
+    if (!['km', 'AU', 'mi', 'NM'].includes(unit)) return;
     currentUnit = unit;
     unitButtons.forEach((btn) => btn.classList.toggle('active', btn.dataset.unit === unit));
-    unitLabelEl.textContent = unit;
+    unitLabelEl.textContent = unit === 'AU' ? t('unit.au') : unit;
 
-    const targetVal = convertDistance(currentTotalKm, currentUnit);
+    const targetVal = convertUnit(currentTotalKm, currentUnit);
     if (animate) {
       countUp = { t: 0, from: 0, to: targetVal };
     } else {
       countUp = null;
-      kmValEl.textContent = formatNumber(targetVal);
+      kmValEl.textContent = formatNumber(targetVal, currentUnit);
     }
     updateUrlParams();
   }
@@ -148,6 +168,7 @@ export function createDistancePanel({ world, cities, cityIndex, globe, routeRend
 
   function invalidate() {
     routeRenderer.clearRoute();
+    solar?.clearInterplanetaryRoute?.();
     countUp = null;
     currentTotalKm = 0;
     globe.setRouteActive(false);
@@ -156,13 +177,34 @@ export function createDistancePanel({ world, cities, cityIndex, globe, routeRend
     syncHint();
   }
 
+  const isInterplanetary = () => stops.some((s) => s.pt?.kind === 'body');
+  const bodyIdForStop = (stop) => (stop.pt?.kind === 'body' ? stop.pt.id : 'earth');
+
+  function formatStopMeta(pt, lang) {
+    if (pt.kind === 'body') {
+      const def = BODY_BY_ID[pt.id];
+      return def ? t(`solar.kind.${def.kind}`, {}, lang) : t('solar.body', {}, lang);
+    }
+    return `${pt.label} · ${formatCoordinates(pt.lat, pt.lon)}`;
+  }
+
   function setStopPoint(stop, resolved, options = {}) {
-    stop.pt = {
-      lat: resolved.lat,
-      lon: resolved.lon,
-      label: resolved.label,
-      ref: resolved.ref || null,
-    };
+    if (resolved.kind === 'body') {
+      stop.pt = {
+        kind: 'body',
+        id: resolved.id,
+        label: resolved.label,
+        radiusKm: resolved.radiusKm,
+        ref: resolved.ref || { kind: 'body', id: resolved.id },
+      };
+    } else {
+      stop.pt = {
+        lat: resolved.lat,
+        lon: resolved.lon,
+        label: resolved.label,
+        ref: resolved.ref || null,
+      };
+    }
     stop.error = null;
     if (options.fillInput) {
       stop.input.value = resolved.label;
@@ -172,22 +214,29 @@ export function createDistancePanel({ world, cities, cityIndex, globe, routeRend
       stop.linkedInput = false;
     }
     stop.text = stop.input.value.trim();
-    setMeta(stop, `${resolved.label} · ${formatCoordinates(resolved.lat, resolved.lon)}`);
+    setMeta(stop, formatStopMeta(stop.pt, getLang()));
     routeRenderer.syncMarkers(stops);
     invalidate();
 
     if (options.fly) {
       globe.setSpin(false);
-      if (options.gentleZoom) {
-        // One-time 10% zoom-in; later picks only recenter, never accumulate zoom.
-        const currentDistance = globe.camera.position.length();
-        const distance = gentleZoomApplied
-          ? currentDistance
-          : Math.max(1.3, currentDistance * 0.9);
-        gentleZoomApplied = true;
-        globe.flyTo(toVec(resolved.lat, resolved.lon), distance);
+      if (stop.pt.kind === 'body') {
+        solar?.focusBody?.(stop.pt.id);
       } else {
-        globe.flyTo(toVec(resolved.lat, resolved.lon), Math.min(globe.camera.position.length(), 2.6));
+        const worldDir = globe.earthLocalToWorld
+          ? globe.earthLocalToWorld(toVec(resolved.lat, resolved.lon))
+          : toVec(resolved.lat, resolved.lon);
+        if (options.gentleZoom) {
+          // One-time 10% zoom-in; later picks only recenter, never accumulate zoom.
+          const currentDistance = globe.camera.position.length();
+          const distance = gentleZoomApplied
+            ? currentDistance
+            : Math.max(1.3, currentDistance * 0.9);
+          gentleZoomApplied = true;
+          globe.flyTo(worldDir, distance, 1.5, new globe.THREE.Vector3(0, 0, 0));
+        } else {
+          globe.flyTo(worldDir, Math.min(globe.camera.position.length(), 2.6), 1.5, new globe.THREE.Vector3(0, 0, 0));
+        }
       }
     }
 
@@ -240,16 +289,51 @@ export function createDistancePanel({ world, cities, cityIndex, globe, routeRend
     });
   }
 
+  function updateInterplanetaryStats(dist, lang = getLang()) {
+    const comparisons = travelTimeComparisons(dist.centerKm, lang);
+    statBearingTitleEl.textContent = t('solar.lightTime', {}, lang);
+    bearingValEl.textContent = formatLightTime(dist.lightSeconds, lang);
+    bearingSubEl.textContent = formatAu(dist.au, lang);
+
+    statFlightTitleEl.textContent = t('solar.surfaceDistance', {}, lang);
+    flightTimeValEl.textContent = `${formatNumber(dist.surfaceKm)} km`;
+    flightSpeedSubEl.textContent = `${t('solar.voyager1', {}, lang)}: ${comparisons.voyager1}`;
+
+    const hasEarthSurface = stops.some((s) => s.pt && s.pt.kind !== 'body');
+    resultNoteEl.textContent = hasEarthSurface
+      ? t('solar.earthCenterNote', {}, lang)
+      : t('solar.notToScale', {}, lang);
+    resultNoteEl.title = t('solar.notToScale', {}, lang);
+  }
+
+  function restoreTerrestrialStats(totalKm, lang = getLang()) {
+    statBearingTitleEl.textContent = t('result.bearing', {}, lang);
+    bearingSubEl.textContent = '';
+    statFlightTitleEl.textContent = t('result.flightTime', {}, lang);
+    flightSpeedSubEl.textContent = t('result.speed', {}, lang);
+    resultNoteEl.textContent = t('result.note', {}, lang);
+    resultNoteEl.title = t('result.noteTitle', {}, lang);
+    if (stops[0]?.pt && stops[1]?.pt) {
+      const bearing = initialBearing(stops[0].pt, stops[1].pt);
+      bearingValEl.textContent = formatBearing(bearing, lang);
+      flightTimeValEl.textContent = formatFlightTime(totalKm, 850);
+    }
+  }
+
   function renderStopTexts() {
     const lang = getLang();
     stops.forEach((stop) => {
       if (stop.pt) {
-        if (stop.pt.ref) stop.pt.label = labelFromRef(stop.pt.ref, lang);
+        if (stop.pt.kind === 'body') {
+          stop.pt.label = t(`solar.${stop.pt.id}`, {}, lang);
+        } else if (stop.pt.ref) {
+          stop.pt.label = labelFromRef(stop.pt.ref, lang);
+        }
         if (stop.linkedInput) {
           stop.input.value = stop.pt.label;
           stop.text = stop.pt.label;
         }
-        setMeta(stop, `${stop.pt.label} · ${formatCoordinates(stop.pt.lat, stop.pt.lon)}`);
+        setMeta(stop, formatStopMeta(stop.pt, lang));
       } else if (stop.error) {
         setMeta(stop, t(`error.${stop.error.code}`, { query: stop.error.query }, lang), true);
       } else {
@@ -259,12 +343,18 @@ export function createDistancePanel({ world, cities, cityIndex, globe, routeRend
 
     updateUrlParams();
     if (resultEl.hidden) return;
+    unitLabelEl.textContent = currentUnit === 'AU' ? t('unit.au', {}, lang) : currentUnit;
     if (stops[0]?.pt && stops[1]?.pt) {
-      const bearing = initialBearing(stops[0].pt, stops[1].pt);
-      bearingValEl.textContent = formatBearing(bearing, lang);
+      if (isInterplanetary()) {
+        const simDate = solar?.getSimTime?.() || new Date();
+        const dist = bodyDistance(bodyIdForStop(stops[0]), bodyIdForStop(stops[1]), simDate);
+        updateInterplanetaryStats(dist, lang);
+      } else {
+        restoreTerrestrialStats(currentTotalKm, lang);
+      }
     }
     countUp = null;
-    kmValEl.textContent = formatNumber(convertDistance(currentTotalKm, currentUnit));
+    kmValEl.textContent = formatNumber(convertUnit(currentTotalKm, currentUnit), currentUnit);
     renderRouteLine();
   }
 
@@ -284,11 +374,44 @@ export function createDistancePanel({ world, cities, cityIndex, globe, routeRend
       return undefined;
     }
 
+    if (isInterplanetary()) {
+      const idA = bodyIdForStop(stops[0]);
+      const idB = bodyIdForStop(stops[1]);
+      const simDate = solar?.getSimTime?.() || new Date();
+      const dist = bodyDistance(idA, idB, simDate);
+      const totalKm = dist.centerKm;
+
+      invalidate();
+      currentTotalKm = totalKm;
+      solar?.setInterplanetaryRoute?.(idA, idB);
+      globe.setSpin(false);
+
+      renderRouteLine();
+      updateInterplanetaryStats(dist);
+
+      resultEl.hidden = false;
+      syncHint();
+      const targetVal = convertUnit(totalKm, currentUnit);
+      countUp = { t: 0, to: targetVal };
+      updateUrlParams();
+
+      if (!options.preserveCamera && solar) {
+        const earthMoon =
+          (idA === 'earth' && idB === 'moon') || (idA === 'moon' && idB === 'earth');
+        if (earthMoon) {
+          globe.flyTo(solar.overviewDirection, 14, 1.8, new globe.THREE.Vector3(0, 0, 0));
+        } else {
+          solar.focusSun();
+        }
+      }
+
+      return totalKm;
+    }
+
     let totalKm = 0;
     for (let i = 0; i < stops.length - 1; i++) {
       totalKm += haversineDistance(stops[i].pt, stops[i + 1].pt);
     }
-    currentTotalKm = totalKm;
 
     invalidate();
     currentTotalKm = totalKm;
@@ -297,16 +420,11 @@ export function createDistancePanel({ world, cities, cityIndex, globe, routeRend
     globe.setSpin(false);
 
     renderRouteLine();
-
-    if (stops.length >= 2 && stops[0].pt && stops[1].pt) {
-      const bearing = initialBearing(stops[0].pt, stops[1].pt);
-      bearingValEl.textContent = formatBearing(bearing, getLang());
-      flightTimeValEl.textContent = formatFlightTime(totalKm, 850);
-    }
+    restoreTerrestrialStats(totalKm);
 
     resultEl.hidden = false;
     syncHint();
-    const targetVal = convertDistance(totalKm, currentUnit);
+    const targetVal = convertUnit(totalKm, currentUnit);
     countUp = { t: 0, to: targetVal };
     updateUrlParams();
 
@@ -316,7 +434,10 @@ export function createDistancePanel({ world, cities, cityIndex, globe, routeRend
       6.5,
       Math.max(1.45, Math.cos(phi) + Math.sin(phi) / k, 1 / Math.cos(Math.min(phi * 0.95, 1.25))),
     );
-    if (!options.preserveCamera) globe.flyTo(route.mid, dist, 1.6);
+    if (!options.preserveCamera) {
+      const worldMid = globe.earthLocalToWorld ? globe.earthLocalToWorld(route.mid) : route.mid;
+      globe.flyTo(worldMid, dist, 1.6, new globe.THREE.Vector3(0, 0, 0));
+    }
 
     return totalKm;
   }
@@ -391,7 +512,7 @@ export function createDistancePanel({ world, cities, cityIndex, globe, routeRend
     countUp.t += dt;
     const k = Math.min(Math.max(countUp.t / 0.9, 0), 1);
     const eased = 1 - Math.pow(1 - k, 3);
-    kmValEl.textContent = formatNumber(countUp.to * eased);
+    kmValEl.textContent = formatNumber(countUp.to * eased, currentUnit);
     if (k >= 1) countUp = null;
   });
 
@@ -399,7 +520,13 @@ export function createDistancePanel({ world, cities, cityIndex, globe, routeRend
     createAutocomplete({
       input: stop.input,
       listEl: document.getElementById(`list${stop.id}`),
-      search: (query) => searchPlaces(query, cityIndex, getLang()),
+      search: (query) => {
+        const lang = getLang();
+        return [
+          ...searchCelestialBodies(query, lang),
+          ...searchPlaces(query, cityIndex, lang),
+        ].slice(0, 6);
+      },
       onPick: (item) => {
         stop.input.value = item.value;
         commitStop(stop, { fly: true });
@@ -445,7 +572,7 @@ export function createDistancePanel({ world, cities, cityIndex, globe, routeRend
     stops.forEach((stop, idx) => {
       stop.input.value = reversed[idx];
     });
-    const hadRoute = routeRenderer.hasRoute();
+    const hadRoute = routeRenderer.hasRoute() || solar?.hasInterplanetaryRoute?.();
     stops.forEach((stop) => commitStop(stop));
     if (hadRoute && stops.every((s) => s.pt)) {
       calculate();
@@ -481,7 +608,7 @@ export function createDistancePanel({ world, cities, cityIndex, globe, routeRend
     const toVal = params.get('to');
     const unitVal = params.get('unit');
 
-    if (unitVal && ['km', 'mi', 'NM'].includes(unitVal)) {
+    if (unitVal && ['km', 'AU', 'mi', 'NM'].includes(unitVal)) {
       setUnit(unitVal, false);
     }
 
@@ -497,6 +624,21 @@ export function createDistancePanel({ world, cities, cityIndex, globe, routeRend
   }
 
   onLangChange(renderStopTexts);
+
+  solar?.onSimulationChange?.(() => {
+    if (!resultEl.hidden && isInterplanetary() && stops[0]?.pt && stops[1]?.pt) {
+      const dist = bodyDistance(
+        bodyIdForStop(stops[0]),
+        bodyIdForStop(stops[1]),
+        solar.getSimTime(),
+      );
+      currentTotalKm = dist.centerKm;
+      if (!countUp) {
+        kmValEl.textContent = formatNumber(convertUnit(currentTotalKm, currentUnit), currentUnit);
+      }
+      updateInterplanetaryStats(dist);
+    }
+  });
 
   return {
     stops,

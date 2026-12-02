@@ -15,7 +15,25 @@ import {
 } from '../src/solar/kepler.js';
 import { BODIES, BODY_BY_ID, ORBITING_IDS, bodyVisualRadius, poleDirection } from '../src/solar/bodies.js';
 import { ORBIT_SCALE, compressDistance, compressVector } from '../src/solar/scale.js';
-import { SPIN_SECONDS_PER_EARTH_DAY, secondsPerTurn, spinRate } from '../src/solar/rotation.js';
+import {
+  SPIN_SECONDS_PER_EARTH_DAY,
+  greenwichMeanSiderealAngle,
+  secondsPerTurn,
+  spinRate,
+} from '../src/solar/rotation.js';
+import {
+  SPEED_PRESETS,
+  SPEED_PRESET_BY_ID,
+  moonVisibilityFactor,
+  trailDurationMs,
+} from '../src/solar/simulation.js';
+import {
+  bodyDistance,
+  bodyPositionKm,
+  formatAu,
+  formatLightTime,
+  travelTimeComparisons,
+} from '../src/solar/lightTravel.js';
 import en from '../src/i18n/en.js';
 import es from '../src/i18n/es.js';
 
@@ -198,4 +216,107 @@ test('catalogue is complete and every body has a name in both languages', () => 
     assert.ok(Math.abs(norm(poleDirection(body.id)) - 1) < 1e-12);
   }
   for (const id of ORBITING_IDS) assert.ok(BODY_BY_ID[id]);
+});
+
+test('greenwichMeanSiderealAngle aligns with J2000 and advances 1 full turn per sidereal day', () => {
+  // At J2000.0 (2000-01-01T12:00:00Z), GMST is 280.4606° = 4.89496 rad
+  const gmstJ2000 = greenwichMeanSiderealAngle(new Date('2000-01-01T12:00:00Z'));
+  const expectedRad = (280.46061837 * Math.PI) / 180;
+  assert.ok(Math.abs(gmstJ2000 - expectedRad) < 1e-6);
+
+  // Exactly one sidereal day later (86164.0905 seconds)
+  const d0 = new Date('2026-06-01T00:00:00Z');
+  const d1 = new Date(d0.getTime() + 86164090.5);
+  const diff = (greenwichMeanSiderealAngle(d1) - greenwichMeanSiderealAngle(d0) + 2 * Math.PI) % (2 * Math.PI);
+  assert.ok(Math.abs(diff) < 0.005 || Math.abs(diff - 2 * Math.PI) < 0.005);
+});
+
+test('simulation presets and moon visibility factor behave correctly', () => {
+  assert.equal(SPEED_PRESETS.length, 6);
+  assert.equal(SPEED_PRESET_BY_ID.day.secondsPerSec, 86400);
+  assert.equal(SPEED_PRESET_BY_ID.year.secondsPerSec, 365.25 * 86400);
+
+  // Moon visibility: 1.0 at day and month speeds, 0.0 at year/decade
+  assert.equal(moonVisibilityFactor(86400), 1.0);
+  assert.equal(moonVisibilityFactor(30 * 86400), 1.0);
+  assert.equal(moonVisibilityFactor(365.25 * 86400), 0.0);
+  assert.equal(moonVisibilityFactor(3652.5 * 86400), 0.0);
+
+  // Intermediate speed fades smoothly
+  const mid = moonVisibilityFactor(60 * 86400);
+  assert.ok(mid > 0 && mid < 1);
+
+  // Trail duration is positive for all orbiting bodies and Moon
+  for (const id of [...ORBITING_IDS, 'moon']) {
+    assert.ok(trailDurationMs(id) > 0);
+  }
+});
+
+test('bodyDistance calculates accurate interplanetary distances and light travel time', () => {
+  // Earth-Sun distance on an average day is ~1 AU (149.6M km) and ~499s (8 min 19 s)
+  const dSun = bodyDistance('earth', 'sun', new Date('2026-04-04T00:00:00Z'));
+  assert.ok(Math.abs(dSun.au - 1.0) < 0.02, `Earth-Sun AU: ${dSun.au}`);
+  assert.ok(Math.abs(dSun.lightSeconds - 499) < 10, `Earth-Sun light seconds: ${dSun.lightSeconds}`);
+  assert.equal(formatLightTime(dSun.lightSeconds, 'en'), '8 min 19 s');
+
+  // Earth-Moon distance is ~384,400 km and ~1.28 s light travel time
+  const dMoon = bodyDistance('earth', 'moon', new Date('2026-06-01T00:00:00Z'));
+  assert.ok(dMoon.centerKm > 350000 && dMoon.centerKm < 410000, `Moon km: ${dMoon.centerKm}`);
+  assert.ok(dMoon.lightSeconds > 1.1 && dMoon.lightSeconds < 1.4, `Moon light seconds: ${dMoon.lightSeconds}`);
+  assert.equal(formatLightTime(1.28, 'en'), '1.3 s');
+  assert.equal(formatLightTime(1.28, 'es'), '1,3 s');
+
+  // Format light time tests: seconds, minutes, hours
+  assert.equal(formatLightTime(45.2, 'en'), '45.2 s');
+  assert.equal(formatLightTime(45.2, 'es'), '45,2 s');
+  assert.equal(formatLightTime(245, 'en'), '4 min 5 s');
+  assert.equal(formatLightTime(15000, 'en'), '4 h 10 min');
+
+  // Format AU tests
+  assert.equal(formatAu(1.002, 'en'), '1.002 AU');
+  assert.equal(formatAu(1.002, 'es'), '1,002 UA');
+  assert.equal(formatAu(0.00257, 'en'), '0.0026 AU');
+  assert.equal(formatAu(39.482, 'en'), '39.48 AU');
+
+  // Travel time comparisons
+  const comp = travelTimeComparisons(149597870.7, 'en');
+  assert.ok(comp.light.includes('min'));
+  assert.ok(comp.voyager1.includes('days') || comp.voyager1.includes('months') || comp.voyager1.includes('years'));
+  assert.ok(comp.airliner.includes('years'));
+});
+
+test('resolveCelestialBody and searchCelestialBodies recognize celestial bodies in both languages', async () => {
+  const { resolveCelestialBody, searchCelestialBodies } = await import('../src/solar/bodies.js');
+  const { resolveLocation } = await import('../src/geography/countries.js');
+
+  // English lookup
+  const marsEn = resolveCelestialBody('Mars', 'en');
+  assert.ok(marsEn);
+  assert.equal(marsEn.id, 'mars');
+  assert.equal(marsEn.label, 'Mars');
+  assert.equal(marsEn.ref.kind, 'body');
+
+  // Spanish lookup
+  const marsEs = resolveCelestialBody('Marte', 'es');
+  assert.ok(marsEs);
+  assert.equal(marsEs.id, 'mars');
+  assert.equal(marsEs.label, 'Marte');
+
+  // Case insensitive and ID lookup
+  assert.equal(resolveCelestialBody('sun', 'en')?.id, 'sun');
+  assert.equal(resolveCelestialBody('sol', 'es')?.id, 'sun');
+  assert.equal(resolveCelestialBody('plutón', 'es')?.id, 'pluto');
+  assert.equal(resolveCelestialBody('Moon', 'en')?.id, 'moon');
+
+  // Integration with resolveLocation
+  const resMars = resolveLocation('Marte', {}, [], 'es');
+  assert.ok(resMars);
+  assert.equal(resMars.kind, 'body');
+  assert.equal(resMars.id, 'mars');
+  assert.equal(resMars.label, 'Marte');
+
+  // Autocomplete search
+  const matches = searchCelestialBodies('Mar', 'es');
+  assert.ok(matches.some((m) => m.bodyId === 'mars'));
+  assert.equal(matches[0].kind, 'body');
 });

@@ -19,8 +19,32 @@
         <button type="button" class="lang-btn" data-lang="es" aria-pressed="false">ES</button>
       </div>
       <button class="chip" id="btnSpin" aria-pressed="true"><span class="dot"></span><span data-i18n="tools.spin">Spin</span></button>
+      <button class="chip" id="btnSimulate" aria-pressed="false"><span class="dot"></span><span data-i18n="tools.simulate">Simulate orbit</span></button>
       <button class="chip" id="btnSystem" data-i18n="tools.system">Solar system</button>
       <button class="chip" id="btnReset" data-i18n="tools.reset">Reset view</button>
+    </div>
+  </div>
+
+  <div id="timeBar" class="glass" aria-label="Simulation timeline" data-i18n-aria-label="sim.aria" hidden>
+    <div class="sim-date-wrap">
+      <span class="sim-date-text" id="simDateText">—</span>
+    </div>
+    <div class="sim-controls">
+      <button type="button" class="icon-btn sim-btn" id="btnSimDirection" aria-label="Reverse direction" title="Reverse direction" data-i18n-aria-label="sim.reverse" data-i18n-title="sim.reverse">
+        <svg viewBox="0 0 24 24"><polygon points="5,4 15,12 5,20"/><line x1="19" y1="4" x2="19" y2="20"/></svg>
+      </button>
+      <button type="button" class="icon-btn sim-btn sim-btn-play" id="btnSimPlay" aria-label="Play simulation" title="Play simulation" data-i18n-aria-label="sim.play" data-i18n-title="sim.play">
+        <svg viewBox="0 0 24 24"><polygon points="6,4 20,12 6,20"/></svg>
+      </button>
+      <button type="button" class="chip sim-today-btn" id="btnSimToday" data-i18n="sim.today">Today</button>
+    </div>
+    <div class="sim-speeds" role="group" aria-label="Simulation speed">
+      <button type="button" class="sim-speed-btn" data-speed="hour" data-i18n="sim.speed.hour">1 h/s</button>
+      <button type="button" class="sim-speed-btn active" data-speed="day" data-i18n="sim.speed.day">1 d/s</button>
+      <button type="button" class="sim-speed-btn" data-speed="week" data-i18n="sim.speed.week">1 wk/s</button>
+      <button type="button" class="sim-speed-btn" data-speed="month" data-i18n="sim.speed.month">1 mo/s</button>
+      <button type="button" class="sim-speed-btn" data-speed="year" data-i18n="sim.speed.year">1 yr/s</button>
+      <button type="button" class="sim-speed-btn" data-speed="decade" data-i18n="sim.speed.decade">10 yr/s</button>
     </div>
   </div>
 
@@ -72,6 +96,56 @@
     </div>
   </aside>
 
+  <aside id="bodyCard" class="glass" aria-label="Celestial body details" data-i18n-aria-label="bodyCard.label" hidden>
+    <header class="country-header">
+      <div class="country-flag-wrap">
+        <span class="body-swatch" id="bodyColorSwatch"></span>
+      </div>
+      <div class="country-title-box">
+        <h3 id="bodyName">Mars</h3>
+        <span class="country-sub" id="bodySub">Planet</span>
+      </div>
+      <button class="icon-btn country-close" id="btnBodyClose" aria-label="Close details" title="Close details" data-i18n-aria-label="body.close" data-i18n-title="body.close">
+        <svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </header>
+    <div class="country-body">
+      <div class="country-grid">
+        <div class="country-item">
+          <span class="country-label" data-i18n="body.diameter">Diameter</span>
+          <b class="country-val" id="bodyDiameter">—</b>
+        </div>
+        <div class="country-item">
+          <span class="country-label" data-i18n="body.distanceSun">Distance to Sun</span>
+          <b class="country-val" id="bodyDistanceSun">—</b>
+        </div>
+        <div class="country-item">
+          <span class="country-label" data-i18n="body.orbitPeriod">Orbital period</span>
+          <b class="country-val" id="bodyOrbitPeriod">—</b>
+        </div>
+        <div class="country-item">
+          <span class="country-label" data-i18n="body.dayLength">Day length</span>
+          <b class="country-val" id="bodyDayLength">—</b>
+        </div>
+        <div class="country-item">
+          <span class="country-label" data-i18n="body.axialTilt">Axial tilt</span>
+          <b class="country-val" id="bodyAxialTilt">—</b>
+        </div>
+      </div>
+      <div class="country-actions">
+        <span class="country-action-label" data-i18n="country.setAs">Set in calculator:</span>
+        <div class="country-action-btns">
+          <button type="button" class="chip country-stop-btn" id="btnBodyAsA">
+            <span class="pin a">A</span> <span data-i18n="body.asOrigin">Point A</span>
+          </button>
+          <button type="button" class="chip country-stop-btn" id="btnBodyAsB">
+            <span class="pin b">B</span> <span data-i18n="body.asDestination">Point B</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </aside>
+
   <aside id="panel" class="glass" aria-label="Distance calculator" data-i18n-aria-label="panel.aria">
     <header>
       <h2 data-i18n="panel.title">Distance between two points</h2>
@@ -112,6 +186,7 @@
           <div class="km"><span id="kmVal">0</span><small id="unitLabel">km</small></div>
           <div class="unit-toggle" role="group" aria-label="Distance unit" data-i18n-aria-label="panel.unitLabel">
             <button type="button" class="unit-btn active" data-unit="km">km</button>
+            <button type="button" class="unit-btn" data-unit="AU" data-i18n="unit.au">AU</button>
             <button type="button" class="unit-btn" data-unit="mi">mi</button>
             <button type="button" class="unit-btn" data-unit="NM">NM</button>
           </div>
@@ -119,13 +194,14 @@
         <div class="route" id="route"></div>
         <div class="stats-grid">
           <div class="stat-card">
-            <span class="stat-title" data-i18n="result.bearing">Initial bearing</span>
+            <span class="stat-title" id="statBearingTitle" data-i18n="result.bearing">Initial bearing</span>
             <b class="stat-val" id="bearingVal">—</b>
+            <span class="stat-sub" id="bearingSub"></span>
           </div>
           <div class="stat-card">
-            <span class="stat-title" data-i18n="result.flightTime">Estimated time</span>
+            <span class="stat-title" id="statFlightTitle" data-i18n="result.flightTime">Estimated time</span>
             <b class="stat-val" id="flightTimeVal">—</b>
-            <span class="stat-sub" data-i18n="result.speed">at 850 km/h</span>
+            <span class="stat-sub" id="flightSpeedSub" data-i18n="result.speed">at 850 km/h</span>
           </div>
         </div>
         <div class="share-row">
@@ -135,7 +211,7 @@
           </button>
           <span class="share-toast" id="shareToast" data-i18n="result.copied">Link copied!</span>
         </div>
-        <div class="note" data-i18n="result.note" data-i18n-title="result.noteTitle" title="Great-circle distance using the Haversine formula, mean radius 6371 km">Great-circle distance · Haversine</div>
+        <div class="note" id="resultNote" data-i18n="result.note" data-i18n-title="result.noteTitle" title="Great-circle distance using the Haversine formula, mean radius 6371 km">Great-circle distance · Haversine</div>
       </div>
       <p id="hint" data-i18n-html="panel.hint">Examples: “Curitiba”, “Madrid”, “Japan” or coordinates like <b>-25.43, -49.27</b>.</p>
     </div>

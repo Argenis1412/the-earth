@@ -8,6 +8,7 @@ import {
   labelFromRef,
 } from '../i18n/names.js';
 import { getCountryDetails } from '../data/countryDetails.js';
+import { resolveCelestialBody } from '../solar/bodies.js';
 
 export const CONTINENT_NAMES = [
   'continent.northAmerica',
@@ -290,6 +291,11 @@ export function searchPlaces(query, cityIndex, lang = DEFAULT_LANG, limit = 30) 
 export function resolveLocation(query, world, cityIndex, lang = DEFAULT_LANG) {
   const trimmed = query.trim();
   if (!trimmed) return null;
+
+  const celestial = resolveCelestialBody(trimmed, lang);
+  if (celestial) {
+    return celestial;
+  }
 
   const normalized = normalizeText(trimmed);
 

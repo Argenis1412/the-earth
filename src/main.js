@@ -12,8 +12,10 @@ import { createGlobe } from './globe/createGlobe.js';
 import { setupInteractions } from './globe/interactions.js';
 import { createRouteRenderer } from './globe/routeRenderer.js';
 import { createSolarSystem } from './solar/createSolarSystem.js';
+import { createTimeBar } from './ui/timeBar.js';
 import { createDistancePanel } from './ui/distancePanel.js';
 import { createCountryPanel } from './ui/countryPanel.js';
+import { createBodyPanel } from './ui/bodyPanel.js';
 import { applyStaticTranslations } from './i18n/dom.js';
 import { SUPPORTED, getLang, onLangChange, setLang, t } from './i18n/index.js';
 
@@ -75,13 +77,25 @@ async function init() {
   onLangChange((lang) => globe.setLanguage(lang));
 
   // Sun, planets and Moon around the Earth (the default view stays on the Earth)
-  const solar = createSolarSystem({ globe, reduceMotion });
+  const urlParams = new URLSearchParams(window.location.search);
+  const initialDateStr = urlParams.get('t');
+  const initialDate = initialDateStr && !Number.isNaN(Date.parse(initialDateStr))
+    ? new Date(initialDateStr)
+    : new Date();
+
+  const solar = createSolarSystem({ globe, date: initialDate, reduceMotion });
   globe.setSunWorldDirection(solar.sunDirection);
   solar.setLanguage(getLang());
   onLangChange((lang) => solar.setLanguage(lang));
-  $('#btnSystem')?.addEventListener('click', () =>
-    globe.flyTo(solar.overviewDirection, solar.overviewDistance, 2.4),
-  );
+  $('#btnSystem')?.addEventListener('click', () => solar.focusSun());
+
+  const timeBar = createTimeBar({
+    solar,
+    simulateBtn: $('#btnSimulate'),
+  });
+  if (urlParams.has('t')) {
+    timeBar.setVisible(true);
+  }
 
   const panel = createDistancePanel({
     world,
@@ -89,8 +103,17 @@ async function init() {
     cityIndex,
     globe,
     routeRenderer,
+    solar,
     reduceMotion,
   });
+
+  const expandCalculatorPanel = () => {
+    const panelEl = $('#panel');
+    if (panelEl?.classList.contains('collapsed')) {
+      panelEl.classList.remove('collapsed');
+      $('#btnCollapse')?.setAttribute('aria-expanded', 'true');
+    }
+  };
 
   // Country detail card — wired to both globe clicks and the calculator
   const countryPanel = createCountryPanel({
@@ -102,12 +125,20 @@ async function init() {
         fillInput: true,
         recalculate: true,
       });
-      // Expand the calculator panel if collapsed
-      const panelEl = $('#panel');
-      if (panelEl?.classList.contains('collapsed')) {
-        panelEl.classList.remove('collapsed');
-        $('#btnCollapse')?.setAttribute('aria-expanded', 'true');
-      }
+      expandCalculatorPanel();
+    },
+  });
+
+  // Celestial body detail card — wired to body clicks and the calculator
+  const bodyPanel = createBodyPanel({
+    solar,
+    onSetAsStop: (slotId, bodyPoint) => {
+      panel.setPoint(slotId, bodyPoint, {
+        fly: true,
+        fillInput: true,
+        recalculate: true,
+      });
+      expandCalculatorPanel();
     },
   });
 
@@ -118,11 +149,17 @@ async function init() {
     getDraggableMarkers: routeRenderer.getMarkerObjects,
     onMarkerDrag: panel.dragStopPoint,
     poleMarkers: [globe.northPoleMarker, globe.southPoleMarker],
+    getBodyMeshes: () => solar.getBodyMeshList(),
+    onBodyClick: (bodyId) => {
+      countryPanel.hide();
+      bodyPanel.show(bodyId);
+    },
     onGlobeClick: (coords) => {
       // Fill calculator slot as before
       panel.handleGlobeClick(coords);
 
       // Show country detail card if a country was clicked
+      bodyPanel.hide();
       const country = countryAt(world, coords.lon, coords.lat);
       if (country) {
         countryPanel.show(country, { lat: coords.lat, lon: coords.lon });
@@ -159,7 +196,9 @@ async function init() {
     G: world,
     setSpin: globe.setSpin,
     countryPanel,
+    bodyPanel,
     solar,
+    timeBar,
     poleMarkers: { north: globe.northPoleMarker, south: globe.southPoleMarker },
   };
 }

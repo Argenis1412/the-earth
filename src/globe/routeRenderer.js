@@ -60,7 +60,8 @@ function createMarkerMesh(letter, color) {
  * @param {ReturnType<import('./createGlobe.js').createGlobe>} globe
  */
 export function createRouteRenderer(globe) {
-  const { scene, addUpdater } = globe;
+  const { scene, earthRoot, addUpdater } = globe;
+  const targetParent = earthRoot || scene;
   const markers = new Map();
   let activeRoute = null;
 
@@ -69,7 +70,7 @@ export function createRouteRenderer(globe) {
       const marker = createMarkerMesh(stop.id, stop.color);
       marker.userData.stopId = stop.id;
       markers.set(stop.id, marker);
-      scene.add(marker);
+      targetParent.add(marker);
     }
     return markers.get(stop.id);
   }
@@ -83,7 +84,7 @@ export function createRouteRenderer(globe) {
     }
     stops.forEach((stop) => {
       const marker = ensureMarker(stop);
-      if (stop.pt) {
+      if (stop.pt && stop.pt.lat != null && stop.pt.kind !== 'body') {
         marker.position.copy(toVec(stop.pt.lat, stop.pt.lon, 1.002));
         marker.quaternion.setFromUnitVectors(
           new THREE.Vector3(0, 0, 1),
@@ -98,7 +99,7 @@ export function createRouteRenderer(globe) {
 
   function clearRoute() {
     if (!activeRoute) return;
-    scene.remove(activeRoute.group);
+    targetParent.remove(activeRoute.group);
     activeRoute.group.traverse((obj) => {
       obj.geometry?.dispose();
       obj.material?.dispose();
@@ -195,7 +196,7 @@ export function createRouteRenderer(globe) {
       group.add(leg.group);
     }
 
-    scene.add(group);
+    targetParent.add(group);
     activeRoute = {
       group,
       legs,
@@ -238,7 +239,7 @@ export function createRouteRenderer(globe) {
   function dispose() {
     clearRoute();
     for (const marker of markers.values()) {
-      scene.remove(marker);
+      targetParent.remove(marker);
       marker.traverse((obj) => {
         obj.geometry?.dispose();
         if (Array.isArray(obj.material)) {
