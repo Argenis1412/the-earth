@@ -8,7 +8,10 @@ import { toLatLon } from './createGlobe.js';
 import { drawCountryPath } from './mapTextures.js';
 import { BODY_BY_ID } from '../solar/bodies.js';
 
-const projectHighlight = (lon, lat) => [((lon + 180) / 360) * 2048, ((90 - lat) / 180) * 1024];
+const projectHighlight = (lon, lat, width, height) => [
+  ((lon + 180) / 360) * width,
+  ((90 - lat) / 180) * height,
+];
 
 /**
  * Sets up pointer raycasting, country hover highlighting, tooltip, and click-to-pick on the globe.
@@ -100,7 +103,7 @@ export function setupInteractions({
     hoveredCountry = country;
     hlCtx.clearRect(0, 0, 2048, 1024);
     if (country) {
-      drawCountryPath(hlCtx, country, projectHighlight);
+      drawCountryPath(hlCtx, country, (lon, lat) => projectHighlight(lon, lat, hlCv.width, hlCv.height));
       hlCtx.fillStyle = 'rgba(255,255,255,.30)';
       hlCtx.fill('evenodd');
     }

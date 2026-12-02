@@ -31,32 +31,34 @@ export function createBodyPanel({ solar, onSetAsStop } = {}) {
 
   let currentBodyId = null;
 
+  function formatNumber(value, decimals, lang) {
+    const locale = lang === 'es' ? 'es-ES' : 'en-US';
+    return new Intl.NumberFormat(locale, {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    }).format(value);
+  }
+
   function formatDayLength(body, lang) {
     if (body.id === 'moon') {
-      return lang === 'es' ? '27,3 días (acoplada)' : '27.3 days (tidally locked)';
+      return t('solar.tidallyLockedMoon', {}, lang);
     }
     if (body.rotationHours == null) return '—';
     const absH = Math.abs(body.rotationHours);
-    const isEs = lang === 'es';
     if (absH < 48) {
-      const hStr = isEs ? absH.toFixed(1).replace('.', ',') : absH.toFixed(1);
-      return `${hStr} h`;
+      return `${formatNumber(absH, 1, lang)} h`;
     }
     const days = absH / 24;
-    const dStr = isEs ? days.toFixed(1).replace('.', ',') : days.toFixed(1);
-    return `${dStr} ${isEs ? 'días' : 'days'}`;
+    return `${formatNumber(days, 1, lang)} ${t('solar.unit.days', {}, lang)}`;
   }
 
   function formatOrbitPeriod(body, lang) {
     if (body.orbitDays == null) return '—';
-    const isEs = lang === 'es';
     if (body.orbitDays < 365) {
-      const dStr = isEs ? body.orbitDays.toFixed(1).replace('.', ',') : body.orbitDays.toFixed(1);
-      return `${dStr} ${isEs ? 'días' : 'days'}`;
+      return `${formatNumber(body.orbitDays, 1, lang)} ${t('solar.unit.days', {}, lang)}`;
     }
     const years = body.orbitDays / 365.25;
-    const yStr = isEs ? years.toFixed(2).replace('.', ',') : years.toFixed(2);
-    return `${yStr} ${isEs ? 'años' : 'years'}`;
+    return `${formatNumber(years, 2, lang)} ${t('solar.unit.years', {}, lang)}`;
   }
 
   function render() {
@@ -78,13 +80,12 @@ export function createBodyPanel({ solar, onSetAsStop } = {}) {
 
     // Real-time distance to Sun
     if (body.id === 'sun') {
-      distanceSunEl.textContent = '0 km (0 AU)';
+      distanceSunEl.textContent = t('solar.sunDistanceZero', {}, lang);
     } else {
       const curDate = solar?.getSimTime?.() || new Date();
       const d = bodyDistance(body.id, 'sun', curDate);
-      const millionKm = (d.centerKm / 1e6).toFixed(1);
-      const mKmStr = isEs ? millionKm.replace('.', ',') : millionKm;
-      distanceSunEl.textContent = `${formatAu(d.au, lang)} (${mKmStr}M km)`;
+      const mKmStr = formatNumber(d.centerKm / 1e6, 1, lang);
+      distanceSunEl.textContent = `${formatAu(d.au, lang)} (${mKmStr}${t('solar.unit.millionKm', {}, lang)})`;
     }
 
     orbitPeriodEl.textContent = formatOrbitPeriod(body, lang);
@@ -143,10 +144,8 @@ export function createBodyPanel({ solar, onSetAsStop } = {}) {
       const curDate = solar.getSimTime();
       const d = bodyDistance(currentBodyId, 'sun', curDate);
       const lang = getLang();
-      const isEs = lang === 'es';
-      const millionKm = (d.centerKm / 1e6).toFixed(1);
-      const mKmStr = isEs ? millionKm.replace('.', ',') : millionKm;
-      distanceSunEl.textContent = `${formatAu(d.au, lang)} (${mKmStr}M km)`;
+      const mKmStr = formatNumber(d.centerKm / 1e6, 1, lang);
+      distanceSunEl.textContent = `${formatAu(d.au, lang)} (${mKmStr}${t('solar.unit.millionKm', {}, lang)})`;
     }
   });
 

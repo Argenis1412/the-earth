@@ -65,6 +65,7 @@ async function init() {
       spinBtn: $('#btnSpin'),
       resetBtn: $('#btnReset'),
       onControlsStart: () => interactions?.hideTip(),
+      onResetView: () => solar?.resetFocus?.(),
     });
   } catch (error) {
     console.error(error);
@@ -120,8 +121,6 @@ async function init() {
     world,
     onSetAsStop: (slotId, point) => {
       panel.setPoint(slotId, point, {
-        fly: true,
-        gentleZoom: true,
         fillInput: true,
         recalculate: true,
       });

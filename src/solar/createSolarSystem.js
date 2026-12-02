@@ -595,6 +595,30 @@ export function createSolarSystem({ globe, date = new Date(), reduceMotion = fal
 
   // --- Per-frame update ---------------------------------------------------
   const worldPos = new THREE.Vector3();
+  const rayDir = new THREE.Vector3();
+  const toCenter = new THREE.Vector3();
+  const bodyWorldPos = new THREE.Vector3();
+  const earthCenter = new THREE.Vector3(0, 0, 0);
+
+  function sphereOcclusion(labelId, distSq) {
+    let minVis = 1;
+    const testSphere = (center, radius) => {
+      toCenter.subVectors(center, camera.position);
+      const t = toCenter.dot(rayDir) / distSq;
+      if (t <= 0 || t >= 1) return;
+      const perp = Math.sqrt(Math.max(0, toCenter.lengthSq() - t * t * distSq));
+      minVis = Math.min(minVis, smoothstep(radius * 0.95, radius * 1.15, perp));
+    };
+    if (labelId !== 'earth') testSphere(earthCenter, 1);
+    for (const [id, body] of bodies) {
+      if (id === labelId) continue;
+      if (id === 'moon' && !body.mesh.visible) continue;
+      body.group.getWorldPosition(bodyWorldPos);
+      testSphere(bodyWorldPos, body.radius);
+      if (minVis <= 0.01) return 0;
+    }
+    return minVis;
+  }
   addUpdater((dt) => {
     // 1. Advance simulation clock if playing
     if (playing) {
@@ -647,12 +671,14 @@ export function createSolarSystem({ globe, date = new Date(), reduceMotion = fal
         continue;
       }
       label.sprite.getWorldPosition(worldPos);
-      const dist = camera.position.distanceTo(worldPos);
+      rayDir.subVectors(worldPos, camera.position);
+      const dist = rayDir.length();
       const near = clamp01((dist - 8 * label.radius) / (4 * label.radius));
       const far = Number.isFinite(label.farLimit)
         ? clamp01((label.farLimit * 1.25 - dist) / (label.farLimit * 0.25))
         : 1;
-      const opacity = near * far;
+      const occlusion = dist > 0 ? sphereOcclusion(label.id, dist * dist) : 1;
+      const opacity = near * far * occlusion;
       label.sprite.material.opacity = opacity;
       label.sprite.visible = opacity > 0.01;
     }
@@ -769,6 +795,9 @@ export function createSolarSystem({ globe, date = new Date(), reduceMotion = fal
     focusSun,
     focusEarth,
     focusBody,
+    resetFocus() {
+      cameraFocus = 'earth';
+    },
     getBodyMeshList,
     getBodyWorldPosition,
     setInterplanetaryRoute: (idA, idB) => {

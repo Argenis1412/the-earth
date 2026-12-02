@@ -51,7 +51,7 @@ export function toLatLon(vec) {
  *   onControlsStart?: () => void,
  * }} options
  */
-export function createGlobe({ container, world, colors, reduceMotion, spinBtn, resetBtn, onControlsStart }) {
+export function createGlobe({ container, world, colors, reduceMotion, spinBtn, resetBtn, onControlsStart, onResetView }) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
   renderer.setClearColor(0x03050a);
@@ -123,7 +123,7 @@ export function createGlobe({ container, world, colors, reduceMotion, spinBtn, r
     langTimer = setTimeout(() => redrawLanguage(lang), 120);
   }
 
-  const hlCv = Object.assign(document.createElement('canvas'), { width: 2048, height: 1024 });
+  const hlCv = Object.assign(document.createElement('canvas'), { width: texWidth, height: texWidth / 2 });
   const hlCtx = hlCv.getContext('2d');
   const hlTex = makeTexture(hlCv);
 
@@ -340,6 +340,7 @@ export function createGlobe({ container, world, colors, reduceMotion, spinBtn, r
   }
 
   function resetView() {
+    onResetView?.();
     const homeVec = earthLocalToWorld(toVec(HOME.lat, HOME.lon, 1));
     flyTo(homeVec, defaultDist(), 1.5, new THREE.Vector3(0, 0, 0));
   }

@@ -105,7 +105,6 @@ export function createDistancePanel({ world, cities, cityIndex, globe, routeRend
   let activeIndex = 0;
   let countUp = null;
   let currentTotalKm = 0;
-  let gentleZoomApplied = false;
   let currentUnit = 'km';
   let shareToastTimer = 0;
 
@@ -218,32 +217,15 @@ export function createDistancePanel({ world, cities, cityIndex, globe, routeRend
     routeRenderer.syncMarkers(stops);
     invalidate();
 
-    if (options.fly) {
+    if (options.fly && stop.pt.kind === 'body') {
       globe.setSpin(false);
-      if (stop.pt.kind === 'body') {
-        solar?.focusBody?.(stop.pt.id);
-      } else {
-        const worldDir = globe.earthLocalToWorld
-          ? globe.earthLocalToWorld(toVec(resolved.lat, resolved.lon))
-          : toVec(resolved.lat, resolved.lon);
-        if (options.gentleZoom) {
-          // One-time 10% zoom-in; later picks only recenter, never accumulate zoom.
-          const currentDistance = globe.camera.position.length();
-          const distance = gentleZoomApplied
-            ? currentDistance
-            : Math.max(1.3, currentDistance * 0.9);
-          gentleZoomApplied = true;
-          globe.flyTo(worldDir, distance, 1.5, new globe.THREE.Vector3(0, 0, 0));
-        } else {
-          globe.flyTo(worldDir, Math.min(globe.camera.position.length(), 2.6), 1.5, new globe.THREE.Vector3(0, 0, 0));
-        }
-      }
+      solar?.focusBody?.(stop.pt.id);
     }
 
     const other = stops.find((item) => item !== stop);
     if (options.fillInput && other && !other.pt) setActiveIndex(stops.indexOf(other));
     if (options.recalculate && stops.every((item) => item.pt)) {
-      calculate({ preserveCamera: options.gentleZoom });
+      calculate({ preserveCamera: true });
     }
   }
 
